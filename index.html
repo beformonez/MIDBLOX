@@ -1,317 +1,130 @@
-
 <!DOCTYPE html>
 <html lang="mn">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Marble Beat Neon</title>
+<title>Guess The Song - Bouncy Marble</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#050510;overflow:hidden}
-canvas{display:block;width:100vw;height:100dvh}
-.controls{
-position:fixed;bottom:15px;left:50%;
-transform:translateX(-50%);
-display:flex;gap:8px;align-items:center;
-background:#171725;padding:12px;border-radius:15px;
+body{margin:0;background:#000;color:white;font-family:Arial;overflow:hidden}
+canvas{width:100vw;height:100dvh;display:block}
+.panel{
+ position:fixed;bottom:12px;left:50%;transform:translateX(-50%);
+ width:94%;padding:12px;background:#15151ddd;
+ border:1px solid #444;border-radius:15px;
+ display:flex;flex-wrap:wrap;gap:8px;align-items:center;
 }
-button{
-border:0;background:#873cff;color:white;
-padding:12px 17px;border-radius:10px;font-weight:bold
-}
-input{width:110px;color:white}
+input,button{padding:10px;border:0;border-radius:8px}
+input{min-width:0;flex:1}
+button{background:#00d9e9;color:#001014;font-weight:bold}
+#answer{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);
+font-size:30px;font-weight:900;text-align:center;display:none;
+background:#000d;padding:25px;border:2px solid #00eaff;border-radius:15px}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div class="controls">
-<input id="file" type="file" accept="audio/*">
+
+<div id="answer"></div>
+
+<div class="panel">
+<input id="music" type="file" accept="audio/*">
+<input id="song" placeholder="Song name (answer)">
+<input id="year" placeholder="Year" value="2026">
 <button id="play">PLAY</button>
+<button id="reveal">REVEAL</button>
 </div>
+
 <audio id="audio"></audio>
 
 <script>
-const c=document.getElementById("c");
-const ctx=c.getContext("2d");
+const canvas=document.getElementById("c");
+const ctx=canvas.getContext("2d");
+let W,H,D=1;
 
-let W,H,DPR;
 function resize(){
- DPR=Math.min(devicePixelRatio||1,2);
+ D=Math.min(devicePixelRatio||1,2);
  W=innerWidth;H=innerHeight;
- c.width=W*DPR;c.height=H*DPR;
- ctx.setTransform(DPR,0,0,DPR,0,0);
+ canvas.width=W*D;canvas.height=H*D;
+ ctx.setTransform(D,0,0,D,0,0);
 }
-resize();
-onresize=resize;
+resize();onresize=resize;
 
-// AUDIO
-let audioCtx,analyser,data;
-let bass=0,lastBeat=0;
+// COLORS
+const cyan="#00eaff";
+let hue=185;
 
-// WORLD
-let hue=190;
-let cameraX=0;
-let cameraY=0;
-let walls=[];
-let nextX=0;
-let gravity=0.2;
-
-// MARBLE
-const ball={
- x:100,y:200,vx:3,vy:0,
- r:19,rotation:0
+// BALL
+let ball={
+ x:W*.25,y:H*.65,
+ vx:3,vy:-2,
+ r:15,
+ rotation:0
 };
 
-function rand(a,b){return a+Math.random()*(b-a)}
+let trail=[];
+let beatCount=0;
+let lastBeat=0;
+let energy=0;
+let audioCtx,analyser,data;
+let playing=false;
 
-function makeWall(){
- let length=rand(200,390);
- walls.push({
-  x:nextX,
-  length,
-  height:rand(40,130),
-  type:Math.floor(rand(0,4)),
-  color:hue
- });
- nextX+=length;
- hue=(hue+rand(20,50))%360;
-}
-
-for(let i=0;i<12;i++)makeWall();
-
-function surface(x){
- let w=walls.find(a=>x>=a.x&&x<=a.x+a.length);
- if(!w)return {y:H*.72,slope:0};
-
- let t=(x-w.x)/w.length;
- let y,dy;
-
- switch(w.type){
- case 0:
-  y=w.height*(1-Math.cos(t*Math.PI*2))/2;
-  dy=w.height*Math.PI*Math.sin(t*Math.PI*2)/w.length;
-  break;
- case 1:
-  y=w.height*Math.sin(t*Math.PI);
-  dy=w.height*Math.PI*Math.cos(t*Math.PI)/w.length;
-  break;
- case 2:
-  y=w.height*Math.pow(2*t-1,2);
-  dy=4*w.height*(2*t-1)/w.length;
-  break;
- default:
-  y=w.height*(1-Math.cos(t*Math.PI))/2;
-  dy=w.height*Math.PI*Math.sin(t*Math.PI)/w.length;
- }
- return {y:H*.72-y,slope:-dy};
-}
-
-function beat(power){
- hue=(hue+45)%360;
- gravity=rand(-.35,.5);
- makeWall();
-}
-
-// PARTICLES
-let particles=[];
-function burst(x,y){
- for(let i=0;i<14;i++){
-  let a=Math.PI*2*i/14;
-  particles.push({
-   x,y,vx:Math.cos(a)*rand(1,4),
-   vy:Math.sin(a)*rand(1,4),life:1
-  });
+// WALLS
+let walls=[];
+function makeWalls(){
+ walls=[];
+ let gap=H*.22;
+ for(let i=0;i<8;i++){
+  let y=H*.16+i*H*.115;
+  if(i%2===0){
+   walls.push({x:0,y:y,w:W*.38,h:gap*.8});
+  }else{
+   walls.push({x:W*.62,y:y,w:W*.38,h:gap*.8});
+  }
  }
 }
+makeWalls();
 
-// PHYSICS
-function update(){
- let p=surface(ball.x);
+// Beat reaction
+function onBeat(){
+ beatCount++;
+ hue=(hue+17)%360;
 
- ball.vy+=gravity;
- ball.vx+=.04;
-
- // Surface following
- let targetY=p.y-ball.r;
- let difference=targetY-ball.y;
- ball.vy+=difference*.035;
- ball.vy*=.98;
-
- ball.vx=Math.max(2,Math.min(10,ball.vx));
- ball.x+=ball.vx;
- ball.y+=ball.vy;
- ball.rotation+=ball.vx/ball.r;
-
- if(ball.y>targetY){
-  ball.y=targetY;
-  if(ball.vy>1){
-   ball.vy=-ball.vy*.65;
-   burst(ball.x,ball.y);
-  }else ball.vy=0;
+ // Bounce direction changes on each beat
+ if(beatCount%2===0){
+  ball.vx*=-1;
+ }else{
+  ball.vy*=-1;
  }
 
- if(ball.y<20){
-  ball.y=20;
-  ball.vy=Math.abs(ball.vy)*.8;
- }
+ ball.vx+=Math.sign(ball.vx||1)*1.2;
+ ball.vy+=Math.sign(ball.vy||-1)*.8;
 
- cameraX+=(ball.x-W*.32-cameraX)*.09;
- cameraY+=(ball.y-H*.55-cameraY)*.08;
-
- walls=walls.filter(w=>w.x+w.length>cameraX-300);
- while(nextX<cameraX+W*2)makeWall();
+ ball.vx=Math.max(-8,Math.min(8,ball.vx));
+ ball.vy=Math.max(-8,Math.min(8,ball.vy));
 }
 
-// TRACK
-function drawTrack(){
- let start=cameraX-30;
- let end=cameraX+W+50;
-
- ctx.beginPath();
- for(let x=start;x<=end;x+=3){
-  let p=surface(x);
-  if(x===start)ctx.moveTo(x-cameraX,p.y-cameraY+H*.55);
-  else ctx.lineTo(x-cameraX,p.y-cameraY+H*.55);
- }
-
- for(let x=end;x>=start;x-=3){
-  ctx.lineTo(x-cameraX,H+100);
- }
- ctx.closePath();
-
- let g=ctx.createLinearGradient(0,H*.3,0,H);
- g.addColorStop(0,`hsla(${hue},100%,55%,.35)`);
- g.addColorStop(1,"#090918");
- ctx.fillStyle=g;
- ctx.fill();
-
- ctx.beginPath();
- for(let x=start;x<=end;x+=3){
-  let p=surface(x);
-  if(x===start)ctx.moveTo(x-cameraX,p.y-cameraY+H*.55);
-  else ctx.lineTo(x-cameraX,p.y-cameraY+H*.55);
- }
- ctx.strokeStyle=`hsl(${hue},100%,70%)`;
- ctx.lineWidth=3;
- ctx.shadowBlur=18;
- ctx.shadowColor=`hsl(${hue},100%,60%)`;
- ctx.stroke();
- ctx.shadowBlur=0;
-}
-
-// MARBLE NEON
-function drawBall(){
- let x=ball.x-cameraX;
- let y=ball.y-cameraY+H*.55;
- let r=ball.r;
-
- ctx.save();
- ctx.translate(x,y);
- ctx.rotate(ball.rotation);
-
- // Outer glow
- ctx.shadowBlur=35;
- ctx.shadowColor=`hsl(${hue},100%,65%)`;
-
- // Body
- let g=ctx.createRadialGradient(
-  -r*.35,-r*.4,1,0,0,r
- );
- g.addColorStop(0,"#ffffff");
- g.addColorStop(.18,`hsl(${hue},100%,90%)`);
- g.addColorStop(.45,`hsl(${hue},100%,60%)`);
- g.addColorStop(.8,`hsl(${hue},100%,25%)`);
- g.addColorStop(1,"#03030b");
-
- ctx.beginPath();
- ctx.arc(0,0,r,0,Math.PI*2);
- ctx.fillStyle=g;
- ctx.fill();
-
- // Neon outline
- ctx.strokeStyle=`hsl(${hue},100%,85%)`;
- ctx.lineWidth=3;
- ctx.shadowBlur=25;
- ctx.stroke();
-
- // Inner ring
- ctx.beginPath();
- ctx.arc(0,0,r*.72,0,Math.PI*2);
- ctx.strokeStyle="rgba(255,255,255,.8)";
- ctx.lineWidth=1.2;
- ctx.stroke();
-
- // Reflection
- ctx.shadowBlur=10;
- ctx.fillStyle="white";
- ctx.beginPath();
- ctx.arc(-r*.35,-r*.4,r*.16,0,Math.PI*2);
- ctx.fill();
-
- ctx.restore();
-}
-
-function drawParticles(){
- for(let p of particles){
-  p.x+=p.vx;
-  p.y+=p.vy;
-  p.life-=.035;
-
-  ctx.globalAlpha=Math.max(0,p.life);
-  ctx.fillStyle=`hsl(${hue},100%,80%)`;
-  ctx.beginPath();
-  ctx.arc(p.x-cameraX,p.y-cameraY+H*.55,2,0,Math.PI*2);
-  ctx.fill();
- }
- ctx.globalAlpha=1;
- particles=particles.filter(p=>p.life>0);
-}
-
-// MAIN LOOP
-function loop(){
- requestAnimationFrame(loop);
-
- ctx.fillStyle="#050510";
- ctx.fillRect(0,0,W,H);
-
- if(analyser){
-  analyser.getByteFrequencyData(data);
-  let s=0;
-  for(let i=0;i<15;i++)s+=data[i];
-  bass=s/(15*255);
- }
-
- let now=performance.now();
- if(bass>.36&&now-lastBeat>250){
-  beat(bass);
-  burst(ball.x,ball.y);
-  lastBeat=now;
- }
-
- update();
- drawTrack();
- drawParticles();
- drawBall();
-}
-loop();
-
-// MUSIC
+// Audio
 const audio=document.getElementById("audio");
 
-document.getElementById("file").onchange=e=>{
- let f=e.target.files[0];
- if(f)audio.src=URL.createObjectURL(f);
+document.getElementById("music").onchange=e=>{
+ const f=e.target.files[0];
+ if(f){
+  audio.src=URL.createObjectURL(f);
+  audio.load();
+ }
 };
 
 document.getElementById("play").onclick=async()=>{
- if(!audio.src)return alert("MP3 songono uu!");
+ if(!audio.src){alert("MP3 songono uu");return}
 
  if(!audioCtx){
   audioCtx=new AudioContext();
   analyser=audioCtx.createAnalyser();
-  analyser.fftSize=256;
+  analyser.fftSize=512;
+  analyser.smoothingTimeConstant=.65;
   data=new Uint8Array(analyser.frequencyBinCount);
-  let source=audioCtx.createMediaElementSource(audio);
+  const source=audioCtx.createMediaElementSource(audio);
   source.connect(analyser);
   analyser.connect(audioCtx.destination);
  }
@@ -320,12 +133,184 @@ document.getElementById("play").onclick=async()=>{
 
  if(audio.paused){
   await audio.play();
+  playing=true;
   document.getElementById("play").textContent="PAUSE";
  }else{
   audio.pause();
+  playing=false;
   document.getElementById("play").textContent="PLAY";
  }
 };
+
+// Reveal answer
+document.getElementById("reveal").onclick=()=>{
+ const name=document.getElementById("song").value||"Unknown song";
+ const year=document.getElementById("year").value;
+ const box=document.getElementById("answer");
+ box.innerHTML=name+"<br><small>"+year+"</small>";
+ box.style.display="block";
+ setTimeout(()=>box.style.display="none",3500);
+};
+
+// Beat detection
+function detectBeat(){
+ if(!analyser)return;
+
+ analyser.getByteFrequencyData(data);
+ let total=0;
+ for(let i=1;i<18;i++)total+=data[i];
+ energy=total/17/255;
+
+ const now=performance.now();
+ if(energy>.32&&now-lastBeat>260){
+  onBeat();
+  lastBeat=now;
+ }
+}
+
+// Movement
+function update(){
+ detectBeat();
+
+ ball.x+=ball.vx;
+ ball.y+=ball.vy;
+ ball.rotation+=.12;
+
+ // Screen boundaries
+ if(ball.x<ball.r+5){
+  ball.x=ball.r+5;
+  ball.vx=Math.abs(ball.vx);
+  onWall();
+ }
+ if(ball.x>W-ball.r-5){
+  ball.x=W-ball.r-5;
+  ball.vx=-Math.abs(ball.vx);
+  onWall();
+ }
+ if(ball.y<ball.r+10){
+  ball.y=ball.r+10;
+  ball.vy=Math.abs(ball.vy);
+  onWall();
+ }
+ if(ball.y>H-ball.r-100){
+  ball.y=H-ball.r-100;
+  ball.vy=-Math.abs(ball.vy);
+  onWall();
+ }
+
+ // Keep a chain-like trail
+ trail.push({x:ball.x,y:ball.y});
+ if(trail.length>85)trail.shift();
+}
+
+function onWall(){
+ hue=(hue+12)%360;
+}
+
+// Background
+function drawBackground(){
+ ctx.fillStyle="#000";
+ ctx.fillRect(0,0,W,H);
+
+ // Floating circles
+ for(let i=0;i<24;i++){
+  let x=(i*173)%W;
+  let y=(i*239)%H;
+  let r=5+(i%5)*5;
+  ctx.globalAlpha=.35;
+  ctx.fillStyle=`hsl(${hue+i*5},100%,55%)`;
+  ctx.beginPath();
+  ctx.arc(x,y,r,0,Math.PI*2);
+  ctx.fill();
+ }
+ ctx.globalAlpha=1;
+}
+
+// Walls
+function drawWalls(){
+ for(const w of walls){
+  ctx.fillStyle="#bcbcbc";
+  ctx.shadowBlur=0;
+  ctx.fillRect(w.x,w.y,w.w,w.h);
+ }
+}
+
+// Bead trail
+function drawTrail(){
+ for(let i=0;i<trail.length;i+=2){
+  const p=trail[i];
+  const fade=i/trail.length;
+  const r=7+fade*7;
+
+  ctx.beginPath();
+  ctx.arc(p.x,p.y,r,0,Math.PI*2);
+  ctx.fillStyle="#03070b";
+  ctx.fill();
+
+  ctx.lineWidth=1.7;
+  ctx.strokeStyle=`hsl(${hue},100%,${55+fade*25}%)`;
+  ctx.shadowBlur=10;
+  ctx.shadowColor=cyan;
+  ctx.stroke();
+ }
+ ctx.shadowBlur=0;
+}
+
+// Main marble
+function drawBall(){
+ ctx.save();
+ ctx.translate(ball.x,ball.y);
+ ctx.rotate(ball.rotation);
+
+ const r=ball.r;
+ ctx.shadowBlur=32;
+ ctx.shadowColor=cyan;
+
+ const g=ctx.createRadialGradient(-r*.35,-r*.4,1,0,0,r);
+ g.addColorStop(0,"#fff");
+ g.addColorStop(.2,"#baffff");
+ g.addColorStop(.55,cyan);
+ g.addColorStop(1,"#00313d");
+
+ ctx.beginPath();
+ ctx.arc(0,0,r,0,Math.PI*2);
+ ctx.fillStyle=g;
+ ctx.fill();
+
+ ctx.strokeStyle="#cfffff";
+ ctx.lineWidth=2.5;
+ ctx.stroke();
+
+ ctx.restore();
+ ctx.shadowBlur=0;
+}
+
+// Text
+function drawText(){
+ ctx.textAlign="center";
+ ctx.fillStyle="white";
+ ctx.font="bold 27px Arial";
+ ctx.fillText("GUESS THE SONG",W/2,55);
+
+ ctx.font="bold 18px Arial";
+ ctx.fillStyle="#00eaff";
+ ctx.fillText("2026  •  2023  •  2020  •  2019",W/2,88);
+
+ ctx.font="bold 16px Arial";
+ ctx.fillStyle="#aaa";
+ ctx.fillText("LISTEN AND GUESS",W/2,H-115);
+}
+
+function loop(){
+ requestAnimationFrame(loop);
+ update();
+ drawBackground();
+ drawWalls();
+ drawTrail();
+ drawBall();
+ drawText();
+}
+loop();
 </script>
 </body>
 </html>
