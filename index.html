@@ -1,6 +1,6 @@
 
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -8,18 +8,18 @@
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#000;overflow:hidden}
-canvas{display:block;width:100vw;height:100dvh}
+canvas{width:100vw;height:100dvh;display:block}
 #ui{
  position:fixed;bottom:12px;left:50%;
  transform:translateX(-50%);
  display:flex;gap:8px;align-items:center;
- background:#171717dd;padding:10px;border-radius:12px;
+ background:#171717dd;padding:10px;border-radius:12px
 }
 input{width:145px;color:white}
-button{border:0;border-radius:8px;padding:11px 16px;
+button{padding:11px 16px;border:0;border-radius:8px;
 background:#00eaff;color:#001014;font-weight:bold}
 #status{position:fixed;top:8px;left:8px;
-color:#aaa;font:11px Arial}
+color:#888;font:11px Arial}
 </style>
 </head>
 <body>
@@ -48,14 +48,14 @@ function resize(){
 resize();
 onresize=resize;
 
-// COLOR
-let hue=185;
-function beatHue(i){
- return (185+i*53)%360;
-}
-function color(i,light=60){
- return `hsl(${beatHue(i)},100%,${light}%)`;
-}
+// SETTINGS
+const WORLD_SPEED=260;
+const BALL_RADIUS=17;
+const WALL_LENGTH=105;
+const directions=[
+ 0,Math.PI/4,Math.PI/2,Math.PI*3/4,
+ Math.PI,Math.PI*5/4,Math.PI*3/2,Math.PI*7/4
+];
 
 // WORLD
 let points=[];
@@ -63,26 +63,101 @@ let impacts=[];
 let beatTimes=[];
 let ready=false;
 let playing=false;
-let cameraX=0,cameraY=0;
 let currentBeat=0;
+let cameraX=0,cameraY=0;
+let hue=185;
 
-const ball={x:0,y:0,r:17,rotation:0};
+const ball={
+ x:0,y:0,
+ r:BALL_RADIUS,
+ rotation:0
+};
 
-// 8 DIRECTIONS
-const directions=[
- 0,Math.PI/4,Math.PI/2,Math.PI*3/4,
- Math.PI,Math.PI*5/4,Math.PI*3/2,Math.PI*7/4
-];
+// AUDIO ANALYSIS
+async function analyze(file){
+ ready=false;
+ playing=false;
+ status.textContent="Analyzing music...";
+
+ const AC=window.AudioContext||window.webkitAudioContext;
+ const tempCtx=new AC();
+
+ try{
+  const buffer=await file.arrayBuffer();
+  const decoded=await tempCtx.decodeAudioData(buffer);
+  const sample=decoded.getChannelData(0);
+  const sr=decoded.sampleRate;
+
+  const N=1024;
+  const HOP=256;
+  const re=new Float32Array(N);
+  const im=new Float32Array(N);
+  const previous=new Float32Array(N/2);
+
+  const flux=[];
+  const bass=[];
+  const mid=[];
+
+  for(let start=0;start+N<sample.length;start+=HOP){
+   re.fill(0);
+   im.fill(0);
+
+   let low=0,medium=0;
+
+   for(let j=0;j<N;j++){
+    const v=sample[start+j];
+    const window=.5-.5*Math.cos(2*Math.PI*j/(N-1));
+    re[j]=v*window;
+   }
+
+   fft(re,im);
+
+   let total=0;
+
+   for(let k=2;k<N/2;k++){
+    const mag=Math.hypot(re[k],im[k]);
+    const diff=Math.max(0,mag-previous[k]);
+
+    total+=diff;
+    if(k<18)low+=diff;
+    else if(k<75)medium+=diff;
+
+    previous[k]=mag;
+   }
+
+   flux.push(total);
+   bass.push(low);
+   mid.push(medium);
+  }
+
+  beatTimes=detectBeats(flux,bass,mid,sr,HOP);
+
+  if(beatTimes.length<3){
+   status.textContent="Not enough beats detected";
+   return;
+  }
+
+  buildMap();
+  ready=true;
+  status.textContent=beatTimes.length+" beats • Map ready";
+
+ }catch(e){
+  status.textContent="Audio analysis failed";
+ }finally{
+  await tempCtx.close();
+ }
+}
 
 // FFT
 function fft(re,im){
  const n=re.length;
-
  let j=0;
+
  for(let i=1;i<n;i++){
   let bit=n>>1;
   while(j&bit){j^=bit;bit>>=1}
   j^=bit;
+
   if(i<j){
    [re[i],re[j]]=[re[j],re[i]];
    [im[i],im[j]]=[im[j],im[i]];
@@ -96,6 +171,7 @@ function fft(re,im){
 
   for(let i=0;i<n;i+=len){
    let wr=1,wi=0;
+
    for(let k=0;k<len/2;k++){
     const u=i+k;
     const v=u+len/2;
@@ -108,208 +184,123 @@ function fft(re,im){
     re[u]+=tr;
     im[u]+=ti;
 
-    const nwr=wr*wr0-wi*wi0;
+    const nw=wr*wr0-wi*wi0;
     wi=wr*wi0+wi*wr0;
-    wr=nwr;
+    wr=nw;
    }
   }
  }
 }
 
-// WHOLE SONG ANALYSIS
-async function analyze(file){
- ready=false;
- status.textContent="Analyzing audio...";
+// BEAT DETECTION
+function detectBeats(flux,bass,mid,sr,hop){
+ const candidates=[];
+ const history=48;
+ let last=-10;
 
- if(!window.AudioContext){
-  status.textContent="Audio analysis unavailable";
-  return;
- }
+ for(let i=history;i<flux.length-3;i++){
+  let avg=0,sq=0;
 
- const AC=window.AudioContext||window.webkitAudioContext;
- const tempCtx=new AC();
-
- try{
-  const buffer=await file.arrayBuffer();
-  const decoded=await tempCtx.decodeAudioData(buffer);
-
-  const sample=decoded.getChannelData(0);
-  const sr=decoded.sampleRate;
-
-  const N=1024;
-  const HOP=256;
-  const re=new Float32Array(N);
-  const im=new Float32Array(N);
-  const previous=new Float32Array(N/2);
-
-  const flux=[];
-  const bassEnergy=[];
-  const midEnergy=[];
-
-  for(let start=0;start+N<sample.length;start+=HOP){
-   re.fill(0);
-   im.fill(0);
-
-   let bass=0,mid=0;
-
-   for(let j=0;j<N;j++){
-    const v=sample[start+j];
-    const window=.5-.5*Math.cos(2*Math.PI*j/(N-1));
-    re[j]=v*window;
-
-    if(j<N/2){
-     bass+=v*v;
-    }else{
-     mid+=v*v;
-    }
-   }
-
-   fft(re,im);
-
-   let total=0;
-   let low=0,medium=0;
-
-   for(let k=2;k<180;k++){
-    const mag=Math.sqrt(re[k]*re[k]+im[k]*im[k]);
-    const diff=Math.max(0,mag-previous[k]);
-
-    total+=diff;
-    if(k<18)low+=diff;
-    else if(k<65)medium+=diff;
-
-    previous[k]=mag;
-   }
-
-   // Combine spectral change and low-frequency attack
-   const onset=total/Math.max(.0001,
-    previous.reduce((a,b)=>a+b,0));
-
-   flux.push(onset);
-   bassEnergy.push(low);
-   midEnergy.push(medium);
+  for(let j=i-history;j<i;j++){
+   avg+=flux[j];
+   sq+=flux[j]*flux[j];
   }
 
-  // Adaptive peak detection
-  const candidates=[];
-  const history=40;
-  let last=-10;
+  avg/=history;
+  const variance=Math.max(0,sq/history-avg*avg);
+  const sd=Math.sqrt(variance);
 
-  for(let i=history;i<flux.length-3;i++){
-   let avg=0,sq=0;
+  const threshold=avg+Math.max(0.0001,sd*.9);
 
-   for(let j=i-history;j<i;j++){
-    avg+=flux[j];
-    sq+=flux[j]*flux[j];
-   }
+  const peak=
+   flux[i]>=flux[i-1]&&
+   flux[i]>flux[i+1]&&
+   flux[i]>=flux[i-2]&&
+   flux[i]>flux[i+2];
 
+  const frequencyAttack=
+   bass[i]>bass[i-1]||
+   mid[i]>mid[i-1];
+
+  const time=i*hop/sr;
+
+  if(peak&&frequencyAttack&&flux[i]>threshold&&time-last>.19){
+   candidates.push(time);
+   last=time;
+  }
+ }
+
+ // Backup detector
+ if(candidates.length<4){
+  candidates.length=0;
+  last=-10;
+
+  for(let i=history;i<flux.length-2;i++){
+   let avg=0;
+   for(let j=i-history;j<i;j++)avg+=flux[j];
    avg/=history;
-   const variance=Math.max(0,sq/history-avg*avg);
-   const sd=Math.sqrt(variance);
 
-   const threshold=avg+Math.max(.008,sd*1.35);
-
-   const localPeak=
-    flux[i]>=flux[i-1] &&
-    flux[i]>flux[i+1] &&
-    flux[i]>=flux[i-2] &&
-    flux[i]>flux[i+2];
-
-   const bassBoost=
-    bassEnergy[i]>bassEnergy[i-1]*1.08 ||
-    midEnergy[i]>midEnergy[i-1]*1.12;
-
-   const time=i*HOP/sr;
-
-   if(localPeak&&flux[i]>threshold&&bassBoost&&time-last>.19){
-    candidates.push(time);
-    last=time;
-   }
-  }
-
-  // If spectral detection is weak, use energy peaks
-  if(candidates.length<4){
-   candidates.length=0;
-   last=-10;
-
-   for(let i=history;i<flux.length-2;i++){
-    let avg=0;
-    for(let j=i-history;j<i;j++)avg+=flux[j];
-    avg/=history;
-
-    if(flux[i]>avg*1.25&&
-       flux[i]>=flux[i-1]&&
-       flux[i]>flux[i+1]){
-      const time=i*HOP/sr;
-      if(time-last>.21){
-       candidates.push(time);
-       last=time;
-      }
+   if(flux[i]>avg*1.2&&
+      flux[i]>=flux[i-1]&&
+      flux[i]>flux[i+1]){
+    const t=i*hop/sr;
+    if(t-last>.2){
+     candidates.push(t);
+     last=t;
     }
    }
   }
-
-  beatTimes=candidates;
-  if(beatTimes.length<3){
-   status.textContent="Not enough beats detected. Try another song.";
-   return;
-  }
-
-  buildMap();
-  ready=true;
-
-  status.textContent=
-   beatTimes.length+" beats detected • Map ready";
-
- }catch(err){
-  status.textContent="Could not analyze this audio";
- }finally{
-  await tempCtx.close();
  }
+
+ return candidates;
 }
 
-// BUILD MAP
+// BEAT-BASED MAP GENERATION
 function buildMap(){
  points=[];
  impacts=[];
 
  let x=0,y=0;
- points.push({x,y,t:0,h:185});
+ let previousDirection=-1;
 
- let previous=-1;
+ points.push({x,y,t:0,h:185,angle:0});
 
  for(let i=0;i<beatTimes.length;i++){
+  const interval=beatTimes[i]-(i===0?0:beatTimes[i-1]);
+
+  // Constant speed: distance follows beat interval
+  const distance=WORLD_SPEED*interval;
+
   let d=Math.floor(Math.random()*8);
-  if(d===previous)d=(d+1)%8;
-  previous=d;
+  if(d===previousDirection)d=(d+1)%8;
+  previousDirection=d;
 
   const angle=directions[d];
-  const distance=190+Math.random()*70;
 
   x+=Math.cos(angle)*distance;
   y+=Math.sin(angle)*distance;
 
-  const h=beatHue(i);
+  const h=(185+i*53)%360;
 
-  points.push({
+  const p={
    x,y,
    t:beatTimes[i],
    h,
    angle
-  });
+  };
 
-  impacts.push({
-   x,y,
-   t:beatTimes[i],
-   h
-  });
+  points.push(p);
+  impacts.push({...p});
  }
 
  ball.x=points[0].x;
  ball.y=points[0].y;
  currentBeat=0;
+ cameraX=ball.x-W*.35;
+ cameraY=ball.y-H*.5;
 }
 
-// POSITION BY SONG TIME
+// POSITION FROM SONG TIME
 function getPosition(time){
  let lo=0,hi=points.length-1;
 
@@ -330,22 +321,27 @@ function getPosition(time){
  const t=duration>0?
   Math.max(0,Math.min(1,(time-a.t)/duration)):1;
 
- const smooth=t*t*(3-2*t);
-
  return {
-  x:a.x+(b.x-a.x)*smooth,
-  y:a.y+(b.y-a.y)*smooth,
+  x:a.x+(b.x-a.x)*t,
+  y:a.y+(b.y-a.y)*t,
   rotation:Math.atan2(b.y-a.y,b.x-a.x)
  };
 }
 
+function beatColor(i){
+ return `hsl(${(185+i*53)%360},100%,65%)`;
+}
+
+// BACKGROUND
+function drawBackground(){
+ ctx.fillStyle="#000";
+ ctx.fillRect(0,0,W,H);
+}
+
 // TRACK
-function drawTrack(time){
+function drawTrack(){
  const first=Math.max(0,currentBeat-5);
  const last=Math.min(points.length-1,currentBeat+10);
-
- ctx.lineCap="round";
- ctx.lineJoin="round";
 
  for(let i=first;i<last;i++){
   const a=points[i];
@@ -354,23 +350,24 @@ function drawTrack(time){
   ctx.beginPath();
   ctx.moveTo(a.x-cameraX,a.y-cameraY);
   ctx.lineTo(b.x-cameraX,b.y-cameraY);
-  ctx.strokeStyle="#333";
+  ctx.lineCap="round";
+  ctx.strokeStyle="#777";
   ctx.lineWidth=48;
   ctx.stroke();
 
   ctx.beginPath();
   ctx.moveTo(a.x-cameraX,a.y-cameraY);
   ctx.lineTo(b.x-cameraX,b.y-cameraY);
-  ctx.strokeStyle="#080810";
-  ctx.lineWidth=40;
+  ctx.strokeStyle="#09090e";
+  ctx.lineWidth=39;
   ctx.stroke();
 
   ctx.beginPath();
   ctx.moveTo(a.x-cameraX,a.y-cameraY);
   ctx.lineTo(b.x-cameraX,b.y-cameraY);
-  ctx.strokeStyle=color(i,65);
+  ctx.strokeStyle=beatColor(i);
   ctx.lineWidth=2;
-  ctx.shadowColor=color(i,60);
+  ctx.shadowColor=beatColor(i);
   ctx.shadowBlur=13;
   ctx.stroke();
  }
@@ -384,12 +381,13 @@ function drawWalls(){
 
  for(let i=first;i<=last;i++){
   const p=points[i];
+
   const sx=p.x-cameraX;
   const sy=p.y-cameraY;
 
-  const a=(p.angle||0)+Math.PI/2;
-  const dx=Math.cos(a)*50;
-  const dy=Math.sin(a)*50;
+  const a=p.angle+Math.PI/2;
+  const dx=Math.cos(a)*WALL_LENGTH/2;
+  const dy=Math.sin(a)*WALL_LENGTH/2;
 
   ctx.beginPath();
   ctx.moveTo(sx-dx,sy-dy);
@@ -402,24 +400,23 @@ function drawWalls(){
   ctx.beginPath();
   ctx.moveTo(sx-dx,sy-dy);
   ctx.lineTo(sx+dx,sy+dy);
-  ctx.strokeStyle=color(i-1,65);
-  ctx.lineWidth=2.5;
-  ctx.shadowColor=color(i-1);
-  ctx.shadowBlur=16;
+  ctx.strokeStyle=beatColor(i-1);
+  ctx.lineWidth=2;
+  ctx.shadowColor=beatColor(i-1);
+  ctx.shadowBlur=17;
   ctx.stroke();
  }
  ctx.shadowBlur=0;
 }
 
-// IMPACT SHOCKWAVE
+// IMPACT WAVES
 function drawImpacts(time){
- for(let i=0;i<impacts.length;i++){
-  const p=impacts[i];
+ for(const p of impacts){
   const age=time-p.t;
   if(age<0||age>.55)continue;
 
   const progress=age/.55;
-  const radius=progress*105;
+  const radius=progress*100;
 
   ctx.save();
   ctx.globalAlpha=1-progress;
@@ -427,15 +424,13 @@ function drawImpacts(time){
   for(let j=0;j<3;j++){
    ctx.beginPath();
    ctx.arc(
-    p.x-cameraX,
-    p.y-cameraY,
-    Math.max(1,radius-j*12),
-    0,Math.PI*2
+    p.x-cameraX,p.y-cameraY,
+    Math.max(1,radius-j*13),0,Math.PI*2
    );
    ctx.strokeStyle=`hsl(${p.h},100%,70%)`;
    ctx.lineWidth=2;
    ctx.shadowColor=`hsl(${p.h},100%,60%)`;
-   ctx.shadowBlur=20;
+   ctx.shadowBlur=18;
    ctx.stroke();
   }
 
@@ -448,14 +443,14 @@ function drawImpacts(time){
 // MARBLE
 function drawBall(){
  const r=ball.r;
- const h=beatHue(currentBeat);
+ const h=(185+currentBeat*53)%360;
 
  ctx.save();
  ctx.translate(ball.x-cameraX,ball.y-cameraY);
  ctx.rotate(ball.rotation);
 
  ctx.shadowColor=`hsl(${h},100%,65%)`;
- ctx.shadowBlur=38;
+ ctx.shadowBlur=36;
 
  const g=ctx.createRadialGradient(-6,-7,1,0,0,r);
  g.addColorStop(0,"#fff");
@@ -483,11 +478,7 @@ function drawBall(){
  ctx.shadowBlur=0;
 }
 
-function drawBackground(){
- ctx.fillStyle="#000";
- ctx.fillRect(0,0,W,H);
-}
-
+// MAIN LOOP
 function render(){
  requestAnimationFrame(render);
  drawBackground();
@@ -504,16 +495,14 @@ function render(){
  cameraX+=(ball.x-W*.35-cameraX)*.1;
  cameraY+=(ball.y-H*.5-cameraY)*.1;
 
- hue=beatHue(currentBeat);
-
- drawTrack(time);
+ drawTrack();
  drawWalls();
  drawImpacts(time);
  drawBall();
 }
 render();
 
-// FILE
+// LOAD MUSIC
 document.getElementById("file").onchange=async e=>{
  const file=e.target.files[0];
  if(!file)return;
@@ -525,7 +514,7 @@ document.getElementById("file").onchange=async e=>{
  await analyze(file);
 };
 
-// PLAY
+// PLAY / PAUSE
 document.getElementById("play").onclick=async()=>{
  if(!ready)return;
 
