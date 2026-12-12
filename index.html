@@ -1,32 +1,32 @@
 
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Neon Marble Beat</title>
+<title>Beat Synced Marble</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#000;overflow:hidden}
 canvas{display:block;width:100vw;height:100dvh}
-.controls{
+#ui{
  position:fixed;bottom:12px;left:50%;
  transform:translateX(-50%);
- display:flex;align-items:center;gap:8px;
- padding:9px;background:#171717dd;
- border-radius:12px;
+ display:flex;gap:8px;align-items:center;
+ background:#171717dd;padding:10px;border-radius:12px;
 }
-input{width:145px;color:white;font-size:11px}
-button{
- border:0;border-radius:8px;padding:10px 15px;
- background:#00eaff;color:#001014;font-weight:bold
-}
+input{width:150px;color:white}
+button{padding:11px 17px;border:0;border-radius:8px;
+background:#00eaff;color:#001014;font-weight:bold}
+#status{position:fixed;top:10px;left:10px;color:#888;
+font:12px Arial}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div class="controls">
-<input id="file" type="file" accept="audio/*">
+<div id="status">Choose music</div>
+<div id="ui">
+<input type="file" id="file" accept="audio/*">
 <button id="play">PLAY</button>
 </div>
 <audio id="audio"></audio>
@@ -34,6 +34,8 @@ button{
 <script>
 const canvas=document.getElementById("c");
 const ctx=canvas.getContext("2d");
+const status=document.getElementById("status");
+const audio=document.getElementById("audio");
 
 let W,H,D;
 function resize(){
@@ -46,280 +48,310 @@ function resize(){
 resize();
 onresize=resize;
 
-// WORLD
-const track=[];
-const trackWidth=85;
+let audioCtx;
+let beatTimes=[];
+let points=[];
+let impacts=[];
+let ready=false;
+let hue=185;
 let cameraX=0,cameraY=0;
-let hue=180;
+let lastImpact=-1;
+let playing=false;
 
-// Build a continuous zigzag map
+const ball={x:0,y:0,r:16,rotation:0};
+
+const directions=[
+ 0,Math.PI/4,Math.PI/2,Math.PI*3/4,
+ Math.PI,Math.PI*5/4,Math.PI*3/2,Math.PI*7/4
+];
+
+// ANALYZE THE WHOLE SONG FIRST
+async function analyze(file){
+ status.textContent="Analyzing music...";
+ ready=false;
+
+ const buffer=await file.arrayBuffer();
+
+ if(!audioCtx)audioCtx=new AudioContext();
+ const decoded=await audioCtx.decodeAudioData(buffer);
+
+ const sample=decoded.getChannelData(0);
+ const sr=decoded.sampleRate;
+
+ const hop=512;
+ const size=1024;
+ const energy=[];
+
+ for(let i=0;i+size<sample.length;i+=hop){
+  let sum=0;
+  for(let j=0;j<size;j+=2){
+   const v=sample[i+j];
+   sum+=v*v;
+  }
+  energy.push(Math.sqrt(sum/(size/2)));
+ }
+
+ // Detect transient peaks using local adaptive energy
+ const times=[];
+ const window=12;
+ let last=-1;
+
+ for(let i=window;i<energy.length-window;i++){
+  let avg=0;
+  for(let j=i-window;j<i;j++)avg+=energy[j];
+  avg/=window;
+
+  const current=energy[i];
+  const next=energy[i+1];
+
+  const isPeak=
+   current>avg*1.32 &&
+   current>0.012 &&
+   current>=next;
+
+  const time=i*hop/sr;
+
+  if(isPeak && time-last>.24){
+   times.push(time);
+   last=time;
+  }
+ }
+
+ // Remove weakly detected early events
+ if(times.length<4){
+  status.textContent="Beat detection was too weak. Try another song.";
+  return;
+ }
+
+ beatTimes=times;
+ buildMap();
+
+ ready=true;
+ status.textContent=times.length+" impact points generated";
+}
+
+// GENERATE MAP FROM BEAT TIMINGS
 function buildMap(){
- track.length=0;
- let x=-200;
- let y=H*.58;
- track.push({x,y});
+ points=[];
+ impacts=[];
 
- for(let i=0;i<45;i++){
-  let direction=i%2===0?1:-1;
-  x+=230;
-  y+=direction*H*.32;
-  y=Math.max(H*.2,Math.min(H*.8,y));
-  track.push({x,y});
+ let x=0;
+ let y=0;
+ let previousDirection=-1;
 
-  x+=180;
-  track.push({x,y});
- }
-}
-buildMap();
+ points.push({x,y,t:0,angle:0});
 
-// Ball follows the map
-let ball={
- x:track[0].x,
- y:track[0].y,
- vx:0,vy:0,
- r:17,
- rotation:0,
- segment:0,
- progress:0,
- speed:2.1,
- bounce:0
-};
+ for(let i=0;i<beatTimes.length;i++){
+  let d=Math.floor(Math.random()*8);
 
-let trail=[];
-let particles=[];
-let beatPower=0;
-let lastBeat=0;
-let beatPulse=0;
+  // Avoid repeating the exact same direction
+  if(d===previousDirection)d=(d+1)%8;
+  previousDirection=d;
 
-// AUDIO
-const audio=document.getElementById("audio");
-let audioCtx=null,analyser=null,data=null;
-let previousEnergy=0;
-let averageEnergy=.08;
+  const angle=directions[d];
+  const distance=210+Math.random()*65;
 
-document.getElementById("file").onchange=e=>{
- const f=e.target.files[0];
- if(f){
-  audio.src=URL.createObjectURL(f);
-  audio.load();
- }
-};
+  x+=Math.cos(angle)*distance;
+  y+=Math.sin(angle)*distance;
 
-document.getElementById("play").onclick=async()=>{
- if(!audio.src)return;
- if(!audioCtx){
-  audioCtx=new AudioContext();
-  analyser=audioCtx.createAnalyser();
-  analyser.fftSize=1024;
-  analyser.smoothingTimeConstant=.55;
-  data=new Uint8Array(analyser.frequencyBinCount);
-  const source=audioCtx.createMediaElementSource(audio);
-  source.connect(analyser);
-  analyser.connect(audioCtx.destination);
- }
- await audioCtx.resume();
- if(audio.paused){
-  await audio.play();
-  document.getElementById("play").textContent="PAUSE";
- }else{
-  audio.pause();
-  document.getElementById("play").textContent="PLAY";
- }
-};
+  points.push({
+   x,y,
+   t:beatTimes[i],
+   angle
+  });
 
-// Beat detection
-function detectBeat(){
- if(!analyser)return;
- analyser.getByteFrequencyData(data);
-
- let energy=0;
- for(let i=1;i<22;i++)energy+=data[i];
- energy=energy/21/255;
-
- averageEnergy=averageEnergy*.94+energy*.06;
-
- const now=performance.now();
- if(energy>averageEnergy*1.45 &&
-    energy>.12 &&
-    now-lastBeat>220){
-  lastBeat=now;
-  beatPower=Math.min(1,energy*1.5);
-  beatPulse=1;
-  hue=(hue+23)%360;
-  ball.speed=Math.min(7,ball.speed+1.15);
-  ball.bounce=1;
-  makeParticles();
- }
-}
-
-// Particles
-function makeParticles(){
- for(let i=0;i<12;i++){
-  let a=Math.random()*Math.PI*2;
-  particles.push({
-   x:ball.x,y:ball.y,
-   vx:Math.cos(a)*Math.random()*4,
-   vy:Math.sin(a)*Math.random()*4,
-   life:1
+  impacts.push({
+   x,y,
+   t:beatTimes[i],
+   angle,
+   size:0
   });
  }
+
+ // First position
+ ball.x=points[0].x;
+ ball.y=points[0].y;
 }
 
-// Get point on map
-function getPoint(index,t){
- const a=track[index];
- const b=track[index+1];
+// GET MARBLE POSITION FROM SONG TIME
+function getPosition(time){
+ if(!points.length)return points[0];
+
+ let lo=0,hi=points.length-1;
+
+ while(lo<hi){
+  const mid=Math.floor((lo+hi+1)/2);
+  if(points[mid].t<=time)lo=mid;
+  else hi=mid-1;
+ }
+
+ let i=lo;
+ if(i>=points.length-1)return points[points.length-1];
+
+ const a=points[i];
+ const b=points[i+1];
+
+ const duration=b.t-a.t;
+ const t=duration>0?
+  Math.max(0,Math.min(1,(time-a.t)/duration)):1;
+
+ // Smooth approach to the wall
+ const eased=t*t*(3-2*t);
+
  return {
-  x:a.x+(b.x-a.x)*t,
-  y:a.y+(b.y-a.y)*t
+  x:a.x+(b.x-a.x)*eased,
+  y:a.y+(b.y-a.y)*eased,
+  rotation:Math.atan2(b.y-a.y,b.x-a.x)
  };
 }
 
-// Movement along continuous map
-function update(){
- detectBeat();
+// IMPACT EFFECT
+function drawImpact(p,time){
+ const age=time-p.t;
+ if(age<0||age>.5)return;
 
- if(ball.segment>=track.length-1){
-  buildMap();
-  ball.segment=0;
-  ball.progress=0;
-  ball.x=track[0].x;
-  ball.y=track[0].y;
-  trail=[];
- }
+ const progress=age/.5;
+ const radius=progress*100;
+ const alpha=1-progress;
 
- const a=track[ball.segment];
- const b=track[ball.segment+1];
+ const sx=p.x-cameraX;
+ const sy=p.y-cameraY;
 
- const dx=b.x-a.x;
- const dy=b.y-a.y;
- const length=Math.hypot(dx,dy);
-
- ball.speed+=(2.1-ball.speed)*.006;
- ball.progress+=ball.speed/length;
-
- if(ball.progress>=1){
-  ball.segment++;
-  ball.progress=0;
-  ball.bounce=Math.max(ball.bounce,.5);
-  makeParticles();
- }
-
- const p=getPoint(ball.segment,ball.progress);
-
- const normalX=-dy/length;
- const normalY=dx/length;
-
- ball.x=p.x+normalX*ball.bounce*13;
- ball.y=p.y+normalY*ball.bounce*13;
-
- ball.bounce*=.87;
- ball.rotation+=ball.speed*.08;
-
- trail.push({x:ball.x,y:ball.y});
- if(trail.length>100)trail.shift();
-
- cameraX+=(ball.x-W*.35-cameraX)*.08;
- cameraY+=(ball.y-H*.53-cameraY)*.08;
-
- for(const p of particles){
-  p.x+=p.vx;p.y+=p.vy;
-  p.life-=.025;
- }
- particles=particles.filter(p=>p.life>0);
-
- beatPulse*=.9;
-}
-
-// Draw rounded track
-function drawTrack(){
  ctx.save();
- ctx.lineCap="round";
- ctx.lineJoin="round";
+ ctx.globalAlpha=alpha;
 
- // Main grey track
- ctx.beginPath();
- track.forEach((p,i)=>{
-  let x=p.x-cameraX;
-  let y=p.y-cameraY;
-  if(i===0)ctx.moveTo(x,y);
-  else ctx.lineTo(x,y);
- });
- ctx.strokeStyle="#bcbcbc";
- ctx.lineWidth=trackWidth;
- ctx.stroke();
+ // Shockwave rings
+ for(let i=0;i<3;i++){
+  ctx.beginPath();
+  ctx.arc(sx,sy,radius-i*12,0,Math.PI*2);
+  ctx.strokeStyle=`hsl(${hue},100%,70%)`;
+  ctx.lineWidth=2;
+  ctx.shadowColor=`hsl(${hue},100%,60%)`;
+  ctx.shadowBlur=18;
+  ctx.stroke();
+ }
 
- // Dark inner track
- ctx.beginPath();
- track.forEach((p,i)=>{
-  let x=p.x-cameraX;
-  let y=p.y-cameraY;
-  if(i===0)ctx.moveTo(x,y);
-  else ctx.lineTo(x,y);
- });
- ctx.strokeStyle="#080810";
- ctx.lineWidth=trackWidth-8;
- ctx.stroke();
-
- // Neon edge
- ctx.beginPath();
- track.forEach((p,i)=>{
-  let x=p.x-cameraX;
-  let y=p.y-cameraY;
-  if(i===0)ctx.moveTo(x,y);
-  else ctx.lineTo(x,y);
- });
- ctx.strokeStyle=`hsla(${hue},100%,60%,.65)`;
- ctx.lineWidth=2;
- ctx.shadowColor=`hsl(${hue},100%,60%)`;
- ctx.shadowBlur=12;
- ctx.stroke();
+ // Impact flash
+ if(progress<.18){
+  ctx.fillStyle="#fff";
+  ctx.beginPath();
+  ctx.arc(sx,sy,24*(1-progress/.18),0,Math.PI*2);
+  ctx.fill();
+ }
 
  ctx.restore();
  ctx.shadowBlur=0;
 }
 
-// Ball trail
-function drawTrail(){
- for(let i=0;i<trail.length;i+=2){
-  const p=trail[i];
-  const f=i/trail.length;
-  const r=6+f*10;
+// WALLS AT EACH BEAT
+function drawWalls(time){
+ const first=Math.max(0,Math.floor(findIndex(time))-3);
+ const last=Math.min(points.length-1,first+14);
+
+ for(let i=1;i<points.length;i++){
+  const p=points[i];
+  if(i<first||i>last)continue;
+
+  const sx=p.x-cameraX;
+  const sy=p.y-cameraY;
+
+  const a=p.angle;
+  const wallAngle=a+Math.PI/2;
+  const length=100;
+
+  const dx=Math.cos(wallAngle)*length/2;
+  const dy=Math.sin(wallAngle)*length/2;
 
   ctx.beginPath();
-  ctx.arc(p.x-cameraX,p.y-cameraY,r,0,Math.PI*2);
-  ctx.fillStyle="#03050a";
-  ctx.fill();
+  ctx.moveTo(sx-dx,sy-dy);
+  ctx.lineTo(sx+dx,sy+dy);
+  ctx.strokeStyle="#bdbdbd";
+  ctx.lineWidth=12;
+  ctx.lineCap="round";
+  ctx.stroke();
 
-  ctx.strokeStyle=`hsl(${hue},100%,${55+f*25}%)`;
-  ctx.lineWidth=1.8;
+  ctx.beginPath();
+  ctx.moveTo(sx-dx,sy-dy);
+  ctx.lineTo(sx+dx,sy+dy);
+  ctx.strokeStyle=`hsl(${hue},100%,65%)`;
+  ctx.lineWidth=2;
   ctx.shadowColor=`hsl(${hue},100%,60%)`;
-  ctx.shadowBlur=10;
+  ctx.shadowBlur=13;
   ctx.stroke();
  }
  ctx.shadowBlur=0;
 }
 
-// Main neon marble
-function drawBall(){
- const x=ball.x-cameraX;
- const y=ball.y-cameraY;
- const r=ball.r;
+function findIndex(time){
+ let i=0;
+ while(i<beatTimes.length&&beatTimes[i]<time)i++;
+ return i;
+}
 
+// TRACK
+function drawTrack(time){
+ const first=Math.max(0,findIndex(time)-5);
+ const last=Math.min(points.length-1,first+13);
+
+ ctx.lineCap="round";
+ ctx.lineJoin="round";
+
+ ctx.beginPath();
+ for(let i=first;i<=last;i++){
+  const p=points[i];
+  const x=p.x-cameraX;
+  const y=p.y-cameraY;
+  if(i===first)ctx.moveTo(x,y);
+  else ctx.lineTo(x,y);
+ }
+
+ ctx.strokeStyle="#333";
+ ctx.lineWidth=48;
+ ctx.stroke();
+
+ ctx.beginPath();
+ for(let i=first;i<=last;i++){
+  const p=points[i];
+  const x=p.x-cameraX;
+  const y=p.y-cameraY;
+  if(i===first)ctx.moveTo(x,y);
+  else ctx.lineTo(x,y);
+ }
+ ctx.strokeStyle="#08080d";
+ ctx.lineWidth=40;
+ ctx.stroke();
+
+ ctx.beginPath();
+ for(let i=first;i<=last;i++){
+  const p=points[i];
+  const x=p.x-cameraX;
+  const y=p.y-cameraY;
+  if(i===first)ctx.moveTo(x,y);
+  else ctx.lineTo(x,y);
+ }
+ ctx.strokeStyle=`hsla(${hue},100%,60%,.65)`;
+ ctx.lineWidth=2;
+ ctx.shadowColor=`hsl(${hue},100%,60%)`;
+ ctx.shadowBlur=12;
+ ctx.stroke();
+ ctx.shadowBlur=0;
+}
+
+// MARBLE
+function drawBall(){
+ const r=ball.r;
  ctx.save();
- ctx.translate(x,y);
+ ctx.translate(ball.x-cameraX,ball.y-cameraY);
  ctx.rotate(ball.rotation);
 
  ctx.shadowColor=`hsl(${hue},100%,65%)`;
  ctx.shadowBlur=35;
 
- const g=ctx.createRadialGradient(
-  -r*.35,-r*.4,1,0,0,r
- );
- g.addColorStop(0,"#ffffff");
- g.addColorStop(.18,"#eaffff");
- g.addColorStop(.48,`hsl(${hue},100%,60%)`);
- g.addColorStop(.82,`hsl(${hue},100%,25%)`);
+ const g=ctx.createRadialGradient(-6,-7,1,0,0,r);
+ g.addColorStop(0,"#fff");
+ g.addColorStop(.2,"#eaffff");
+ g.addColorStop(.5,`hsl(${hue},100%,60%)`);
+ g.addColorStop(.85,"#00333d");
  g.addColorStop(1,"#02030a");
 
  ctx.beginPath();
@@ -327,13 +359,13 @@ function drawBall(){
  ctx.fillStyle=g;
  ctx.fill();
 
- ctx.strokeStyle="#cfffff";
+ ctx.strokeStyle="#dfffff";
  ctx.lineWidth=3;
  ctx.stroke();
 
  ctx.beginPath();
  ctx.arc(0,0,r*.72,0,Math.PI*2);
- ctx.strokeStyle="rgba(255,255,255,.7)";
+ ctx.strokeStyle="#ffffff99";
  ctx.lineWidth=1;
  ctx.stroke();
 
@@ -341,42 +373,60 @@ function drawBall(){
  ctx.shadowBlur=0;
 }
 
-function drawParticles(){
- for(const p of particles){
-  ctx.globalAlpha=p.life;
-  ctx.fillStyle=`hsl(${hue},100%,70%)`;
-  ctx.beginPath();
-  ctx.arc(p.x-cameraX,p.y-cameraY,2.5,0,Math.PI*2);
-  ctx.fill();
- }
- ctx.globalAlpha=1;
-}
-
 function drawBackground(){
  ctx.fillStyle="#000";
  ctx.fillRect(0,0,W,H);
-
- for(let i=0;i<28;i++){
-  const x=((i*191-cameraX*.15)%W+W)%W;
-  const y=(i*137)%H;
-  const r=4+(i%5)*4;
-  ctx.fillStyle=`hsla(${hue+i*5},100%,55%,.55)`;
-  ctx.beginPath();
-  ctx.arc(x,y,r,0,Math.PI*2);
-  ctx.fill();
- }
 }
 
-function loop(){
- requestAnimationFrame(loop);
- update();
+function render(){
+ requestAnimationFrame(render);
  drawBackground();
- drawTrack();
- drawTrail();
- drawParticles();
+
+ if(!ready||!playing)return;
+
+ const time=audio.currentTime;
+ const p=getPosition(time);
+
+ ball.x=p.x;
+ ball.y=p.y;
+ ball.rotation=p.rotation;
+
+ cameraX+=(ball.x-W*.35-cameraX)*.1;
+ cameraY+=(ball.y-H*.5-cameraY)*.1;
+
+ hue=185+(Math.floor(time*2)%100);
+
+ drawTrack(time);
+ drawWalls(time);
+
+ for(const p of impacts)drawImpact(p,time);
+
  drawBall();
 }
-loop();
+render();
+
+// LOAD MUSIC
+document.getElementById("file").onchange=async e=>{
+ const file=e.target.files[0];
+ if(!file)return;
+
+ audio.src=URL.createObjectURL(file);
+ await analyze(file);
+};
+
+document.getElementById("play").onclick=async()=>{
+ if(!ready)return;
+
+ if(audio.paused){
+  await audio.play();
+  playing=true;
+  document.getElementById("play").textContent="PAUSE";
+ }else{
+  audio.pause();
+  playing=false;
+  document.getElementById("play").textContent="PLAY";
+ }
+};
 </script>
 </body>
 </html>
