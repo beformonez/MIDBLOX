@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Beat Synced Marble</title>
+<title>Beat Marble</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#000;overflow:hidden}
@@ -15,11 +15,11 @@ canvas{display:block;width:100vw;height:100dvh}
  display:flex;gap:8px;align-items:center;
  background:#171717dd;padding:10px;border-radius:12px;
 }
-input{width:150px;color:white}
-button{padding:11px 17px;border:0;border-radius:8px;
+input{width:145px;color:white}
+button{border:0;border-radius:8px;padding:11px 16px;
 background:#00eaff;color:#001014;font-weight:bold}
-#status{position:fixed;top:10px;left:10px;color:#888;
-font:12px Arial}
+#status{position:fixed;top:8px;left:8px;
+color:#aaa;font:11px Arial}
 </style>
 </head>
 <body>
@@ -34,8 +34,8 @@ font:12px Arial}
 <script>
 const canvas=document.getElementById("c");
 const ctx=canvas.getContext("2d");
-const status=document.getElementById("status");
 const audio=document.getElementById("audio");
+const status=document.getElementById("status");
 
 let W,H,D;
 function resize(){
@@ -48,135 +48,269 @@ function resize(){
 resize();
 onresize=resize;
 
-let audioCtx;
-let beatTimes=[];
+// COLOR
+let hue=185;
+function beatHue(i){
+ return (185+i*53)%360;
+}
+function color(i,light=60){
+ return `hsl(${beatHue(i)},100%,${light}%)`;
+}
+
+// WORLD
 let points=[];
 let impacts=[];
+let beatTimes=[];
 let ready=false;
-let hue=185;
-let cameraX=0,cameraY=0;
-let lastImpact=-1;
 let playing=false;
+let cameraX=0,cameraY=0;
+let currentBeat=0;
 
-const ball={x:0,y:0,r:16,rotation:0};
+const ball={x:0,y:0,r:17,rotation:0};
 
+// 8 DIRECTIONS
 const directions=[
  0,Math.PI/4,Math.PI/2,Math.PI*3/4,
  Math.PI,Math.PI*5/4,Math.PI*3/2,Math.PI*7/4
 ];
 
-// ANALYZE THE WHOLE SONG FIRST
+// FFT
+function fft(re,im){
+ const n=re.length;
+
+ let j=0;
+ for(let i=1;i<n;i++){
+  let bit=n>>1;
+  while(j&bit){j^=bit;bit>>=1}
+  j^=bit;
+  if(i<j){
+   [re[i],re[j]]=[re[j],re[i]];
+   [im[i],im[j]]=[im[j],im[i]];
+  }
+ }
+
+ for(let len=2;len<=n;len*=2){
+  const angle=-2*Math.PI/len;
+  const wr0=Math.cos(angle);
+  const wi0=Math.sin(angle);
+
+  for(let i=0;i<n;i+=len){
+   let wr=1,wi=0;
+   for(let k=0;k<len/2;k++){
+    const u=i+k;
+    const v=u+len/2;
+
+    const tr=wr*re[v]-wi*im[v];
+    const ti=wr*im[v]+wi*re[v];
+
+    re[v]=re[u]-tr;
+    im[v]=im[u]-ti;
+    re[u]+=tr;
+    im[u]+=ti;
+
+    const nwr=wr*wr0-wi*wi0;
+    wi=wr*wi0+wi*wr0;
+    wr=nwr;
+   }
+  }
+ }
+}
+
+// WHOLE SONG ANALYSIS
 async function analyze(file){
- status.textContent="Analyzing music...";
  ready=false;
+ status.textContent="Analyzing audio...";
 
- const buffer=await file.arrayBuffer();
-
- if(!audioCtx)audioCtx=new AudioContext();
- const decoded=await audioCtx.decodeAudioData(buffer);
-
- const sample=decoded.getChannelData(0);
- const sr=decoded.sampleRate;
-
- const hop=512;
- const size=1024;
- const energy=[];
-
- for(let i=0;i+size<sample.length;i+=hop){
-  let sum=0;
-  for(let j=0;j<size;j+=2){
-   const v=sample[i+j];
-   sum+=v*v;
-  }
-  energy.push(Math.sqrt(sum/(size/2)));
- }
-
- // Detect transient peaks using local adaptive energy
- const times=[];
- const window=12;
- let last=-1;
-
- for(let i=window;i<energy.length-window;i++){
-  let avg=0;
-  for(let j=i-window;j<i;j++)avg+=energy[j];
-  avg/=window;
-
-  const current=energy[i];
-  const next=energy[i+1];
-
-  const isPeak=
-   current>avg*1.32 &&
-   current>0.012 &&
-   current>=next;
-
-  const time=i*hop/sr;
-
-  if(isPeak && time-last>.24){
-   times.push(time);
-   last=time;
-  }
- }
-
- // Remove weakly detected early events
- if(times.length<4){
-  status.textContent="Beat detection was too weak. Try another song.";
+ if(!window.AudioContext){
+  status.textContent="Audio analysis unavailable";
   return;
  }
 
- beatTimes=times;
- buildMap();
+ const AC=window.AudioContext||window.webkitAudioContext;
+ const tempCtx=new AC();
 
- ready=true;
- status.textContent=times.length+" impact points generated";
+ try{
+  const buffer=await file.arrayBuffer();
+  const decoded=await tempCtx.decodeAudioData(buffer);
+
+  const sample=decoded.getChannelData(0);
+  const sr=decoded.sampleRate;
+
+  const N=1024;
+  const HOP=256;
+  const re=new Float32Array(N);
+  const im=new Float32Array(N);
+  const previous=new Float32Array(N/2);
+
+  const flux=[];
+  const bassEnergy=[];
+  const midEnergy=[];
+
+  for(let start=0;start+N<sample.length;start+=HOP){
+   re.fill(0);
+   im.fill(0);
+
+   let bass=0,mid=0;
+
+   for(let j=0;j<N;j++){
+    const v=sample[start+j];
+    const window=.5-.5*Math.cos(2*Math.PI*j/(N-1));
+    re[j]=v*window;
+
+    if(j<N/2){
+     bass+=v*v;
+    }else{
+     mid+=v*v;
+    }
+   }
+
+   fft(re,im);
+
+   let total=0;
+   let low=0,medium=0;
+
+   for(let k=2;k<180;k++){
+    const mag=Math.sqrt(re[k]*re[k]+im[k]*im[k]);
+    const diff=Math.max(0,mag-previous[k]);
+
+    total+=diff;
+    if(k<18)low+=diff;
+    else if(k<65)medium+=diff;
+
+    previous[k]=mag;
+   }
+
+   // Combine spectral change and low-frequency attack
+   const onset=total/Math.max(.0001,
+    previous.reduce((a,b)=>a+b,0));
+
+   flux.push(onset);
+   bassEnergy.push(low);
+   midEnergy.push(medium);
+  }
+
+  // Adaptive peak detection
+  const candidates=[];
+  const history=40;
+  let last=-10;
+
+  for(let i=history;i<flux.length-3;i++){
+   let avg=0,sq=0;
+
+   for(let j=i-history;j<i;j++){
+    avg+=flux[j];
+    sq+=flux[j]*flux[j];
+   }
+
+   avg/=history;
+   const variance=Math.max(0,sq/history-avg*avg);
+   const sd=Math.sqrt(variance);
+
+   const threshold=avg+Math.max(.008,sd*1.35);
+
+   const localPeak=
+    flux[i]>=flux[i-1] &&
+    flux[i]>flux[i+1] &&
+    flux[i]>=flux[i-2] &&
+    flux[i]>flux[i+2];
+
+   const bassBoost=
+    bassEnergy[i]>bassEnergy[i-1]*1.08 ||
+    midEnergy[i]>midEnergy[i-1]*1.12;
+
+   const time=i*HOP/sr;
+
+   if(localPeak&&flux[i]>threshold&&bassBoost&&time-last>.19){
+    candidates.push(time);
+    last=time;
+   }
+  }
+
+  // If spectral detection is weak, use energy peaks
+  if(candidates.length<4){
+   candidates.length=0;
+   last=-10;
+
+   for(let i=history;i<flux.length-2;i++){
+    let avg=0;
+    for(let j=i-history;j<i;j++)avg+=flux[j];
+    avg/=history;
+
+    if(flux[i]>avg*1.25&&
+       flux[i]>=flux[i-1]&&
+       flux[i]>flux[i+1]){
+      const time=i*HOP/sr;
+      if(time-last>.21){
+       candidates.push(time);
+       last=time;
+      }
+    }
+   }
+  }
+
+  beatTimes=candidates;
+  if(beatTimes.length<3){
+   status.textContent="Not enough beats detected. Try another song.";
+   return;
+  }
+
+  buildMap();
+  ready=true;
+
+  status.textContent=
+   beatTimes.length+" beats detected • Map ready";
+
+ }catch(err){
+  status.textContent="Could not analyze this audio";
+ }finally{
+  await tempCtx.close();
+ }
 }
 
-// GENERATE MAP FROM BEAT TIMINGS
+// BUILD MAP
 function buildMap(){
  points=[];
  impacts=[];
 
- let x=0;
- let y=0;
- let previousDirection=-1;
+ let x=0,y=0;
+ points.push({x,y,t:0,h:185});
 
- points.push({x,y,t:0,angle:0});
+ let previous=-1;
 
  for(let i=0;i<beatTimes.length;i++){
   let d=Math.floor(Math.random()*8);
-
-  // Avoid repeating the exact same direction
-  if(d===previousDirection)d=(d+1)%8;
-  previousDirection=d;
+  if(d===previous)d=(d+1)%8;
+  previous=d;
 
   const angle=directions[d];
-  const distance=210+Math.random()*65;
+  const distance=190+Math.random()*70;
 
   x+=Math.cos(angle)*distance;
   y+=Math.sin(angle)*distance;
 
+  const h=beatHue(i);
+
   points.push({
    x,y,
    t:beatTimes[i],
+   h,
    angle
   });
 
   impacts.push({
    x,y,
    t:beatTimes[i],
-   angle,
-   size:0
+   h
   });
  }
 
- // First position
  ball.x=points[0].x;
  ball.y=points[0].y;
+ currentBeat=0;
 }
 
-// GET MARBLE POSITION FROM SONG TIME
+// POSITION BY SONG TIME
 function getPosition(time){
- if(!points.length)return points[0];
-
  let lo=0,hi=points.length-1;
 
  while(lo<hi){
@@ -185,173 +319,149 @@ function getPosition(time){
   else hi=mid-1;
  }
 
- let i=lo;
- if(i>=points.length-1)return points[points.length-1];
+ currentBeat=lo;
 
- const a=points[i];
- const b=points[i+1];
+ if(lo>=points.length-1)return points[points.length-1];
+
+ const a=points[lo];
+ const b=points[lo+1];
 
  const duration=b.t-a.t;
  const t=duration>0?
   Math.max(0,Math.min(1,(time-a.t)/duration)):1;
 
- // Smooth approach to the wall
- const eased=t*t*(3-2*t);
+ const smooth=t*t*(3-2*t);
 
  return {
-  x:a.x+(b.x-a.x)*eased,
-  y:a.y+(b.y-a.y)*eased,
+  x:a.x+(b.x-a.x)*smooth,
+  y:a.y+(b.y-a.y)*smooth,
   rotation:Math.atan2(b.y-a.y,b.x-a.x)
  };
 }
 
-// IMPACT EFFECT
-function drawImpact(p,time){
- const age=time-p.t;
- if(age<0||age>.5)return;
+// TRACK
+function drawTrack(time){
+ const first=Math.max(0,currentBeat-5);
+ const last=Math.min(points.length-1,currentBeat+10);
 
- const progress=age/.5;
- const radius=progress*100;
- const alpha=1-progress;
+ ctx.lineCap="round";
+ ctx.lineJoin="round";
 
- const sx=p.x-cameraX;
- const sy=p.y-cameraY;
-
- ctx.save();
- ctx.globalAlpha=alpha;
-
- // Shockwave rings
- for(let i=0;i<3;i++){
-  ctx.beginPath();
-  ctx.arc(sx,sy,radius-i*12,0,Math.PI*2);
-  ctx.strokeStyle=`hsl(${hue},100%,70%)`;
-  ctx.lineWidth=2;
-  ctx.shadowColor=`hsl(${hue},100%,60%)`;
-  ctx.shadowBlur=18;
-  ctx.stroke();
- }
-
- // Impact flash
- if(progress<.18){
-  ctx.fillStyle="#fff";
-  ctx.beginPath();
-  ctx.arc(sx,sy,24*(1-progress/.18),0,Math.PI*2);
-  ctx.fill();
- }
-
- ctx.restore();
- ctx.shadowBlur=0;
-}
-
-// WALLS AT EACH BEAT
-function drawWalls(time){
- const first=Math.max(0,Math.floor(findIndex(time))-3);
- const last=Math.min(points.length-1,first+14);
-
- for(let i=1;i<points.length;i++){
-  const p=points[i];
-  if(i<first||i>last)continue;
-
-  const sx=p.x-cameraX;
-  const sy=p.y-cameraY;
-
-  const a=p.angle;
-  const wallAngle=a+Math.PI/2;
-  const length=100;
-
-  const dx=Math.cos(wallAngle)*length/2;
-  const dy=Math.sin(wallAngle)*length/2;
+ for(let i=first;i<last;i++){
+  const a=points[i];
+  const b=points[i+1];
 
   ctx.beginPath();
-  ctx.moveTo(sx-dx,sy-dy);
-  ctx.lineTo(sx+dx,sy+dy);
-  ctx.strokeStyle="#bdbdbd";
-  ctx.lineWidth=12;
-  ctx.lineCap="round";
+  ctx.moveTo(a.x-cameraX,a.y-cameraY);
+  ctx.lineTo(b.x-cameraX,b.y-cameraY);
+  ctx.strokeStyle="#333";
+  ctx.lineWidth=48;
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.moveTo(sx-dx,sy-dy);
-  ctx.lineTo(sx+dx,sy+dy);
-  ctx.strokeStyle=`hsl(${hue},100%,65%)`;
+  ctx.moveTo(a.x-cameraX,a.y-cameraY);
+  ctx.lineTo(b.x-cameraX,b.y-cameraY);
+  ctx.strokeStyle="#080810";
+  ctx.lineWidth=40;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(a.x-cameraX,a.y-cameraY);
+  ctx.lineTo(b.x-cameraX,b.y-cameraY);
+  ctx.strokeStyle=color(i,65);
   ctx.lineWidth=2;
-  ctx.shadowColor=`hsl(${hue},100%,60%)`;
+  ctx.shadowColor=color(i,60);
   ctx.shadowBlur=13;
   ctx.stroke();
  }
  ctx.shadowBlur=0;
 }
 
-function findIndex(time){
- let i=0;
- while(i<beatTimes.length&&beatTimes[i]<time)i++;
- return i;
+// WALLS
+function drawWalls(){
+ const first=Math.max(1,currentBeat-4);
+ const last=Math.min(points.length-1,currentBeat+10);
+
+ for(let i=first;i<=last;i++){
+  const p=points[i];
+  const sx=p.x-cameraX;
+  const sy=p.y-cameraY;
+
+  const a=(p.angle||0)+Math.PI/2;
+  const dx=Math.cos(a)*50;
+  const dy=Math.sin(a)*50;
+
+  ctx.beginPath();
+  ctx.moveTo(sx-dx,sy-dy);
+  ctx.lineTo(sx+dx,sy+dy);
+  ctx.strokeStyle="#bcbcbc";
+  ctx.lineWidth=13;
+  ctx.lineCap="round";
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(sx-dx,sy-dy);
+  ctx.lineTo(sx+dx,sy+dy);
+  ctx.strokeStyle=color(i-1,65);
+  ctx.lineWidth=2.5;
+  ctx.shadowColor=color(i-1);
+  ctx.shadowBlur=16;
+  ctx.stroke();
+ }
+ ctx.shadowBlur=0;
 }
 
-// TRACK
-function drawTrack(time){
- const first=Math.max(0,findIndex(time)-5);
- const last=Math.min(points.length-1,first+13);
+// IMPACT SHOCKWAVE
+function drawImpacts(time){
+ for(let i=0;i<impacts.length;i++){
+  const p=impacts[i];
+  const age=time-p.t;
+  if(age<0||age>.55)continue;
 
- ctx.lineCap="round";
- ctx.lineJoin="round";
+  const progress=age/.55;
+  const radius=progress*105;
 
- ctx.beginPath();
- for(let i=first;i<=last;i++){
-  const p=points[i];
-  const x=p.x-cameraX;
-  const y=p.y-cameraY;
-  if(i===first)ctx.moveTo(x,y);
-  else ctx.lineTo(x,y);
+  ctx.save();
+  ctx.globalAlpha=1-progress;
+
+  for(let j=0;j<3;j++){
+   ctx.beginPath();
+   ctx.arc(
+    p.x-cameraX,
+    p.y-cameraY,
+    Math.max(1,radius-j*12),
+    0,Math.PI*2
+   );
+   ctx.strokeStyle=`hsl(${p.h},100%,70%)`;
+   ctx.lineWidth=2;
+   ctx.shadowColor=`hsl(${p.h},100%,60%)`;
+   ctx.shadowBlur=20;
+   ctx.stroke();
+  }
+
+  ctx.restore();
  }
-
- ctx.strokeStyle="#333";
- ctx.lineWidth=48;
- ctx.stroke();
-
- ctx.beginPath();
- for(let i=first;i<=last;i++){
-  const p=points[i];
-  const x=p.x-cameraX;
-  const y=p.y-cameraY;
-  if(i===first)ctx.moveTo(x,y);
-  else ctx.lineTo(x,y);
- }
- ctx.strokeStyle="#08080d";
- ctx.lineWidth=40;
- ctx.stroke();
-
- ctx.beginPath();
- for(let i=first;i<=last;i++){
-  const p=points[i];
-  const x=p.x-cameraX;
-  const y=p.y-cameraY;
-  if(i===first)ctx.moveTo(x,y);
-  else ctx.lineTo(x,y);
- }
- ctx.strokeStyle=`hsla(${hue},100%,60%,.65)`;
- ctx.lineWidth=2;
- ctx.shadowColor=`hsl(${hue},100%,60%)`;
- ctx.shadowBlur=12;
- ctx.stroke();
+ ctx.globalAlpha=1;
  ctx.shadowBlur=0;
 }
 
 // MARBLE
 function drawBall(){
  const r=ball.r;
+ const h=beatHue(currentBeat);
+
  ctx.save();
  ctx.translate(ball.x-cameraX,ball.y-cameraY);
  ctx.rotate(ball.rotation);
 
- ctx.shadowColor=`hsl(${hue},100%,65%)`;
- ctx.shadowBlur=35;
+ ctx.shadowColor=`hsl(${h},100%,65%)`;
+ ctx.shadowBlur=38;
 
  const g=ctx.createRadialGradient(-6,-7,1,0,0,r);
  g.addColorStop(0,"#fff");
- g.addColorStop(.2,"#eaffff");
- g.addColorStop(.5,`hsl(${hue},100%,60%)`);
- g.addColorStop(.85,"#00333d");
+ g.addColorStop(.2,`hsl(${h},100%,95%)`);
+ g.addColorStop(.5,`hsl(${h},100%,60%)`);
+ g.addColorStop(.85,`hsl(${h},100%,23%)`);
  g.addColorStop(1,"#02030a");
 
  ctx.beginPath();
@@ -359,13 +469,13 @@ function drawBall(){
  ctx.fillStyle=g;
  ctx.fill();
 
- ctx.strokeStyle="#dfffff";
+ ctx.strokeStyle=`hsl(${h},100%,85%)`;
  ctx.lineWidth=3;
  ctx.stroke();
 
  ctx.beginPath();
  ctx.arc(0,0,r*.72,0,Math.PI*2);
- ctx.strokeStyle="#ffffff99";
+ ctx.strokeStyle="#ffffffaa";
  ctx.lineWidth=1;
  ctx.stroke();
 
@@ -394,30 +504,33 @@ function render(){
  cameraX+=(ball.x-W*.35-cameraX)*.1;
  cameraY+=(ball.y-H*.5-cameraY)*.1;
 
- hue=185+(Math.floor(time*2)%100);
+ hue=beatHue(currentBeat);
 
  drawTrack(time);
- drawWalls(time);
-
- for(const p of impacts)drawImpact(p,time);
-
+ drawWalls();
+ drawImpacts(time);
  drawBall();
 }
 render();
 
-// LOAD MUSIC
+// FILE
 document.getElementById("file").onchange=async e=>{
  const file=e.target.files[0];
  if(!file)return;
 
+ audio.pause();
+ playing=false;
+ document.getElementById("play").textContent="PLAY";
  audio.src=URL.createObjectURL(file);
  await analyze(file);
 };
 
+// PLAY
 document.getElementById("play").onclick=async()=>{
  if(!ready)return;
 
  if(audio.paused){
+  if(audio.ended)audio.currentTime=0;
   await audio.play();
   playing=true;
   document.getElementById("play").textContent="PAUSE";
@@ -426,6 +539,11 @@ document.getElementById("play").onclick=async()=>{
   playing=false;
   document.getElementById("play").textContent="PLAY";
  }
+};
+
+audio.onended=()=>{
+ playing=false;
+ document.getElementById("play").textContent="PLAY";
 };
 </script>
 </body>
