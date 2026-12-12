@@ -3,322 +3,249 @@
 <html lang="mn">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>MARBLE BEAT</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marble Beat Neon</title>
 <style>
 *{box-sizing:border-box}
-body{
- margin:0;background:#05050b;
- overflow:hidden;font-family:Arial;
-}
-canvas{
- width:100vw;height:100dvh;display:block;
-}
-#ui{
- position:fixed;bottom:15px;left:50%;
- transform:translateX(-50%);
- display:flex;gap:8px;align-items:center;
- background:#171725;padding:12px;
- border-radius:15px;color:white;
- width:max-content;max-width:95vw;
+body{margin:0;background:#050510;overflow:hidden}
+canvas{display:block;width:100vw;height:100dvh}
+.controls{
+position:fixed;bottom:15px;left:50%;
+transform:translateX(-50%);
+display:flex;gap:8px;align-items:center;
+background:#171725;padding:12px;border-radius:15px;
 }
 button{
- background:#9255ff;color:white;
- border:0;border-radius:9px;
- padding:12px 17px;font-weight:bold;
+border:0;background:#873cff;color:white;
+padding:12px 17px;border-radius:10px;font-weight:bold
 }
-input{width:115px;color:white}
-#status{
- position:fixed;top:15px;left:0;
- width:100%;text-align:center;
- color:#aaa;font-size:11px;letter-spacing:4px;
-}
+input{width:110px;color:white}
 </style>
 </head>
 <body>
-
-<div id="status">MARBLE BEAT ENGINE</div>
-<canvas id="canvas"></canvas>
-
-<div id="ui">
+<canvas id="c"></canvas>
+<div class="controls">
 <input id="file" type="file" accept="audio/*">
 <button id="play">PLAY</button>
 </div>
 <audio id="audio"></audio>
 
 <script>
-const canvas=document.getElementById("canvas");
-const ctx=canvas.getContext("2d");
+const c=document.getElementById("c");
+const ctx=c.getContext("2d");
 
-let W,H;
-let scale=1;
-
+let W,H,DPR;
 function resize(){
- const dpr=Math.min(devicePixelRatio||1,2);
- W=canvas.width=innerWidth*dpr;
- H=canvas.height=innerHeight*dpr;
- scale=dpr;
- ctx.setTransform(dpr,0,0,dpr,0,0);
- W=innerWidth;
- H=innerHeight;
+ DPR=Math.min(devicePixelRatio||1,2);
+ W=innerWidth;H=innerHeight;
+ c.width=W*DPR;c.height=H*DPR;
+ ctx.setTransform(DPR,0,0,DPR,0,0);
 }
 resize();
-window.addEventListener("resize",resize);
+onresize=resize;
 
 // AUDIO
 let audioCtx,analyser,data;
-let bass=0,smoothedBass=0;
-let lastBeat=0;
-let beatStrength=0;
+let bass=0,lastBeat=0;
 
 // WORLD
+let hue=190;
 let cameraX=0;
 let cameraY=0;
-let hue=265;
 let walls=[];
 let nextX=0;
-let gravityAngle=Math.PI/2;
-let gravityPower=.25;
-let wallSeed=1;
+let gravity=0.2;
 
 // MARBLE
 const ball={
- x:100,y:200,
- vx:3,vy:0,
- r:13,
- rotation:0
+ x:100,y:200,vx:3,vy:0,
+ r:19,rotation:0
 };
 
-function random(min,max){
- return min+Math.random()*(max-min);
-}
+function rand(a,b){return a+Math.random()*(b-a)}
 
-// Procedural curved wall
 function makeWall(){
- const length=random(180,340);
- const height=random(45,160);
- const type=Math.floor(random(0,4));
-
+ let length=rand(200,390);
  walls.push({
   x:nextX,
   length,
-  height,
-  type,
-  hue
+  height:rand(40,130),
+  type:Math.floor(rand(0,4)),
+  color:hue
  });
-
  nextX+=length;
- hue=(hue+random(15,45))%360;
+ hue=(hue+rand(20,50))%360;
 }
 
 for(let i=0;i<12;i++)makeWall();
 
 function surface(x){
- let wall=walls.find(w=>
-  x>=w.x && x<=w.x+w.length
- );
+ let w=walls.find(a=>x>=a.x&&x<=a.x+a.length);
+ if(!w)return {y:H*.72,slope:0};
 
- if(!wall){
-  return {y:H*.7,slope:0};
+ let t=(x-w.x)/w.length;
+ let y,dy;
+
+ switch(w.type){
+ case 0:
+  y=w.height*(1-Math.cos(t*Math.PI*2))/2;
+  dy=w.height*Math.PI*Math.sin(t*Math.PI*2)/w.length;
+  break;
+ case 1:
+  y=w.height*Math.sin(t*Math.PI);
+  dy=w.height*Math.PI*Math.cos(t*Math.PI)/w.length;
+  break;
+ case 2:
+  y=w.height*Math.pow(2*t-1,2);
+  dy=4*w.height*(2*t-1)/w.length;
+  break;
+ default:
+  y=w.height*(1-Math.cos(t*Math.PI))/2;
+  dy=w.height*Math.PI*Math.sin(t*Math.PI)/w.length;
  }
-
- let t=(x-wall.x)/wall.length;
- let y=0,dy=0;
-
- switch(wall.type){
-  case 0:
-   y=wall.height*(1-Math.cos(t*Math.PI*2))/2;
-   dy=wall.height*Math.PI*Math.sin(t*Math.PI*2)/wall.length;
-   break;
-  case 1:
-   y=wall.height*Math.sin(t*Math.PI);
-   dy=wall.height*Math.PI*Math.cos(t*Math.PI)/wall.length;
-   break;
-  case 2:
-   y=wall.height*Math.pow(Math.abs(2*t-1),2);
-   dy=wall.height*4*(2*t-1)/wall.length;
-   break;
-  case 3:
-   y=wall.height*(1-Math.cos(t*Math.PI))/2;
-   dy=wall.height*Math.PI*Math.sin(t*Math.PI)/wall.length;
-   break;
- }
-
- return {
-  y:H*.70-y,
-  slope:-dy
- };
+ return {y:H*.72-y,slope:-dy};
 }
 
-// Beat creates a new environment
-function onBeat(power){
- beatStrength=power;
-
- // Gravity direction changes
- gravityAngle+=random(-1.4,1.4);
- gravityPower=.15+power*.55;
-
- // New walls
+function beat(power){
+ hue=(hue+45)%360;
+ gravity=rand(-.35,.5);
  makeWall();
-
- // Color shift
- hue=(hue+40+power*80)%360;
 }
 
-// Particles
+// PARTICLES
 let particles=[];
-
 function burst(x,y){
- for(let i=0;i<12;i++){
-  const a=Math.random()*Math.PI*2;
-  const s=random(1,4);
-
+ for(let i=0;i<14;i++){
+  let a=Math.PI*2*i/14;
   particles.push({
-   x,y,
-   vx:Math.cos(a)*s,
-   vy:Math.sin(a)*s,
-   life:1
+   x,y,vx:Math.cos(a)*rand(1,4),
+   vy:Math.sin(a)*rand(1,4),life:1
   });
  }
 }
 
-// Physics
+// PHYSICS
 function update(){
- const p=surface(ball.x);
+ let p=surface(ball.x);
 
- // Gravity
- let gx=Math.cos(gravityAngle)*gravityPower;
- let gy=Math.sin(gravityAngle)*gravityPower;
+ ball.vy+=gravity;
+ ball.vx+=.04;
 
- ball.vx+=gx*.15;
- ball.vy+=gy;
-
- // Surface attraction
+ // Surface following
  let targetY=p.y-ball.r;
- let diff=targetY-ball.y;
+ let difference=targetY-ball.y;
+ ball.vy+=difference*.035;
+ ball.vy*=.98;
 
- ball.vy+=diff*.018;
- ball.vy*=.995;
- ball.vx*=.999;
-
- // Forward motion
- ball.vx+=.035;
- ball.vx=Math.max(2,Math.min(8+ bass*5,ball.vx));
-
+ ball.vx=Math.max(2,Math.min(10,ball.vx));
  ball.x+=ball.vx;
  ball.y+=ball.vy;
-
- // Rolling
  ball.rotation+=ball.vx/ball.r;
 
- // Ground collision
- if(ball.y>p.y-ball.r){
-  ball.y=p.y-ball.r;
-
-  if(ball.vy>0){
+ if(ball.y>targetY){
+  ball.y=targetY;
+  if(ball.vy>1){
    ball.vy=-ball.vy*.65;
    burst(ball.x,ball.y);
-  }
+  }else ball.vy=0;
  }
 
- // Top safety
- if(ball.y<15){
-  ball.y=15;
-  ball.vy=Math.abs(ball.vy);
+ if(ball.y<20){
+  ball.y=20;
+  ball.vy=Math.abs(ball.vy)*.8;
  }
 
- // Camera
- cameraX+=(ball.x-W*.32-cameraX)*.08;
- cameraY+=(ball.y-H*.55-cameraY)*.04;
+ cameraX+=(ball.x-W*.32-cameraX)*.09;
+ cameraY+=(ball.y-H*.55-cameraY)*.08;
 
- // Endless map
  walls=walls.filter(w=>w.x+w.length>cameraX-300);
-
- while(nextX<cameraX+W*2){
-  makeWall();
- }
+ while(nextX<cameraX+W*2)makeWall();
 }
 
-// Drawing world
-function drawWorld(){
- ctx.save();
- ctx.translate(-cameraX,-cameraY+H*.55);
+// TRACK
+function drawTrack(){
+ let start=cameraX-30;
+ let end=cameraX+W+50;
 
- // Curved track
  ctx.beginPath();
-
- let start=cameraX-50;
- let end=cameraX+W+100;
-
- for(let x=start;x<=end;x+=4){
+ for(let x=start;x<=end;x+=3){
   let p=surface(x);
-  if(x===start)ctx.moveTo(x,p.y);
-  else ctx.lineTo(x,p.y);
+  if(x===start)ctx.moveTo(x-cameraX,p.y-cameraY+H*.55);
+  else ctx.lineTo(x-cameraX,p.y-cameraY+H*.55);
  }
 
- for(let x=end;x>=start;x-=4){
-  ctx.lineTo(x,H+cameraY+300);
+ for(let x=end;x>=start;x-=3){
+  ctx.lineTo(x-cameraX,H+100);
  }
-
  ctx.closePath();
 
- const grad=ctx.createLinearGradient(0,H*.3,0,H+200);
- grad.addColorStop(0,`hsl(${hue},90%,55%)`);
- grad.addColorStop(.3,`hsl(${hue},80%,25%)`);
- grad.addColorStop(1,"#090914");
-
- ctx.fillStyle=grad;
+ let g=ctx.createLinearGradient(0,H*.3,0,H);
+ g.addColorStop(0,`hsla(${hue},100%,55%,.35)`);
+ g.addColorStop(1,"#090918");
+ ctx.fillStyle=g;
  ctx.fill();
 
- // Wall edge
  ctx.beginPath();
- for(let x=start;x<=end;x+=4){
-  const p=surface(x);
-  if(x===start)ctx.moveTo(x,p.y);
-  else ctx.lineTo(x,p.y);
+ for(let x=start;x<=end;x+=3){
+  let p=surface(x);
+  if(x===start)ctx.moveTo(x-cameraX,p.y-cameraY+H*.55);
+  else ctx.lineTo(x-cameraX,p.y-cameraY+H*.55);
  }
-
- ctx.strokeStyle=`hsl(${hue},100%,75%)`;
+ ctx.strokeStyle=`hsl(${hue},100%,70%)`;
  ctx.lineWidth=3;
- ctx.shadowBlur=15;
+ ctx.shadowBlur=18;
  ctx.shadowColor=`hsl(${hue},100%,60%)`;
  ctx.stroke();
  ctx.shadowBlur=0;
-
- ctx.restore();
 }
 
-// Marble
+// MARBLE NEON
 function drawBall(){
  let x=ball.x-cameraX;
  let y=ball.y-cameraY+H*.55;
+ let r=ball.r;
 
  ctx.save();
  ctx.translate(x,y);
  ctx.rotate(ball.rotation);
 
- let g=ctx.createRadialGradient(
-  -5,-6,1,0,0,ball.r
- );
-
- g.addColorStop(0,"#ffffff");
- g.addColorStop(.18,`hsl(${hue},100%,85%)`);
- g.addColorStop(.55,`hsl(${hue},95%,55%)`);
- g.addColorStop(1,"#17152a");
-
- ctx.shadowBlur=25;
+ // Outer glow
+ ctx.shadowBlur=35;
  ctx.shadowColor=`hsl(${hue},100%,65%)`;
 
+ // Body
+ let g=ctx.createRadialGradient(
+  -r*.35,-r*.4,1,0,0,r
+ );
+ g.addColorStop(0,"#ffffff");
+ g.addColorStop(.18,`hsl(${hue},100%,90%)`);
+ g.addColorStop(.45,`hsl(${hue},100%,60%)`);
+ g.addColorStop(.8,`hsl(${hue},100%,25%)`);
+ g.addColorStop(1,"#03030b");
+
  ctx.beginPath();
- ctx.arc(0,0,ball.r,0,Math.PI*2);
+ ctx.arc(0,0,r,0,Math.PI*2);
  ctx.fillStyle=g;
  ctx.fill();
 
- ctx.shadowBlur=0;
+ // Neon outline
+ ctx.strokeStyle=`hsl(${hue},100%,85%)`;
+ ctx.lineWidth=3;
+ ctx.shadowBlur=25;
+ ctx.stroke();
 
+ // Inner ring
  ctx.beginPath();
- ctx.arc(-5,-6,3,0,Math.PI*2);
+ ctx.arc(0,0,r*.72,0,Math.PI*2);
+ ctx.strokeStyle="rgba(255,255,255,.8)";
+ ctx.lineWidth=1.2;
+ ctx.stroke();
+
+ // Reflection
+ ctx.shadowBlur=10;
  ctx.fillStyle="white";
+ ctx.beginPath();
+ ctx.arc(-r*.35,-r*.4,r*.16,0,Math.PI*2);
  ctx.fill();
 
  ctx.restore();
@@ -331,60 +258,48 @@ function drawParticles(){
   p.life-=.035;
 
   ctx.globalAlpha=Math.max(0,p.life);
-  ctx.fillStyle="white";
-
+  ctx.fillStyle=`hsl(${hue},100%,80%)`;
   ctx.beginPath();
-  ctx.arc(
-   p.x-cameraX,
-   p.y-cameraY+H*.55,
-   2,0,Math.PI*2
-  );
+  ctx.arc(p.x-cameraX,p.y-cameraY+H*.55,2,0,Math.PI*2);
   ctx.fill();
  }
-
  ctx.globalAlpha=1;
  particles=particles.filter(p=>p.life>0);
 }
 
-// Main
+// MAIN LOOP
 function loop(){
  requestAnimationFrame(loop);
 
- ctx.fillStyle="#05050b";
+ ctx.fillStyle="#050510";
  ctx.fillRect(0,0,W,H);
 
  if(analyser){
   analyser.getByteFrequencyData(data);
-
-  let sum=0;
-  for(let i=0;i<15;i++)sum+=data[i];
-
-  bass=sum/(15*255);
+  let s=0;
+  for(let i=0;i<15;i++)s+=data[i];
+  bass=s/(15*255);
  }
 
- smoothedBass+=(bass-smoothedBass)*.12;
-
  let now=performance.now();
-
- if(bass>.36 && bass>smoothedBass+.05 &&
-    now-lastBeat>220){
-  onBeat(bass);
+ if(bass>.36&&now-lastBeat>250){
+  beat(bass);
   burst(ball.x,ball.y);
   lastBeat=now;
  }
 
  update();
- drawWorld();
+ drawTrack();
  drawParticles();
  drawBall();
 }
 loop();
 
-// Music selection
+// MUSIC
 const audio=document.getElementById("audio");
 
 document.getElementById("file").onchange=e=>{
- const f=e.target.files[0];
+ let f=e.target.files[0];
  if(f)audio.src=URL.createObjectURL(f);
 };
 
@@ -396,8 +311,7 @@ document.getElementById("play").onclick=async()=>{
   analyser=audioCtx.createAnalyser();
   analyser.fftSize=256;
   data=new Uint8Array(analyser.frequencyBinCount);
-
-  const source=audioCtx.createMediaElementSource(audio);
+  let source=audioCtx.createMediaElementSource(audio);
   source.connect(analyser);
   analyser.connect(audioCtx.destination);
  }
