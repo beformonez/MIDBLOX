@@ -37,7 +37,8 @@ function audio(){ac=ac||new (window.AudioContext||window.webkitAudioContext)();a
 
 function beats(b){
   const d=b.getChannelData(0),H=512,sr=b.sampleRate,f=[];let prev=0;
-  for(let i=0;i+H<d.length;i+=H){
+  const len=Math.min(d.length,sr*60);
+  for(let i=0;i+H<len;i+=H){
     let e=0,low=0,y=0;
     for(let j=i;j<i+H;j++){y+=.03*(d[j]-y);low+=y*y;e+=d[j]*d[j]}
     const v=Math.log(1+100*low/H*8+100*e/H);
@@ -115,8 +116,14 @@ function load(b){
 $('file').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
   audio();$('msg').textContent='Дууг боловсруулж байна…';
-  try{const b=await ac.decodeAudioData(await f.arrayBuffer());setTimeout(()=>load(b),50)}
-  catch(err){$('msg').textContent='Энэ файлыг уншиж чадсангүй. MP3 эсвэл M4A файл сонго.'}
+  try{
+    const data=await f.arrayBuffer();
+    $('msg').textContent='Файл орж ирлээ, дууг задалж байна…';
+    const b=await Promise.race([ac.decodeAudioData(data),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),20000))]);
+    $('msg').textContent='Цохилтыг тооцоолж байна…';
+    setTimeout(()=>load(b),50);
+  }
+  catch(err){$('msg').textContent='Энэ файлыг уншиж чадсангүй. Видео биш, MP3 эсвэл M4A файл сонгоод үз.'}
   e.target.value='';
 };
 $('demo').onclick=()=>{
