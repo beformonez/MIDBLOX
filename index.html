@@ -152,8 +152,7 @@ function frame(){
   cam.x+=(x-cam.x)*.08;cam.y+=(y-cam.y)*.08;
   const age0=i?t-p.t:9,pulse=Math.max(0,1-age0/.3),calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
   if(!calm){g.globalAlpha=pulse*.12;g.fillStyle=COL[i%4];g.fillRect(0,0,W,H);g.globalAlpha=1}
-  const sh=calm?0:pulse*pulse*5;
-  g.translate(W/2+(Math.random()-.5)*sh,H/2+(Math.random()-.5)*sh);g.scale(z*(1+(calm?0:pulse*.03)),z*(1+(calm?0:pulse*.03)));g.translate(-cam.x,-cam.y);
+  g.translate(W/2,H/2);g.scale(z,z);g.translate(-cam.x,-cam.y);
   for(let j=1;j<path.length;j++){
     const w=path[j].wall,age=t-path[j].t,hit=age>=0&&age<.25?1-age/.25:0;
     g.fillStyle=age>=0?COL[j%4]:'#3b357d';g.shadowColor=COL[j%4];g.shadowBlur=hit*30;
