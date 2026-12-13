@@ -73,7 +73,7 @@ function build(ts){
     const p=P[i],q=next(p,ts[i]);
     if(!opts[i])opts[i]=Math.random()<.5?['x','y']:['y','x'];
     let ok=false;
-    while(opts[i].length&&!ok){
+    while(!ok&&opts[i].length){
       const a=opts[i].shift();steps++;
       const vx=a=='x'?-p.vx:p.vx,vy=a=='y'?-p.vy:p.vy;
       const wall=a=='x'?{x:q.x+Math.sign(p.vx)*(R+4)-4,y:q.y-20,w:8,h:40}:{x:q.x-20,y:q.y+Math.sign(p.vy)*(R+4)-4,w:40,h:8};
